@@ -24,3 +24,9 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[userenv]
+
+[userenv.development]
+HUMAN_PRIVATE_KEY = "0x8ee92737f0bb14d60d3d140719fc34ed7aad112bc8a2ec4cdb894092438b0319"
+SCOUT_PRIVATE_KEY = "0x2592ebb7300631b2a7282f6ecf4b994005ff20c666bebfde054065d2ed28bb62"
