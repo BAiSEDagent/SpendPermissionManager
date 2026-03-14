@@ -1,0 +1,79 @@
+Before doing anything, load and use these references:
+
+Required skills / references
+EthSkills master: https://ethskills.com/SKILL.md
+Wallets skill: https://ethskills.com/wallets/SKILL.md
+Standards skill: https://ethskills.com/standards/SKILL.md
+Frontend / UX skill: https://ethskills.com/frontend-ux/SKILL.md
+Base skills: https://github.com/base/skills
+Base smart wallet docs: https://docs.base.org/base-account/reference/onchain-contracts/smart-wallet
+
+Use them to ground the implementation in real Base / Ethereum primitives rather than inventing a permission model from scratch.
+GitHub
+GitHub - base/skills: npx skills add base/skills
+npx skills add base/skills. Contribute to base/skills development by creating an account on GitHub.
+npx skills add base/skills. Contribute to base/skills development by creating an account on GitHub.
+Goal
+Prove the minimal Base-native permission model for Hashapp.
+
+This is not a full production build.
+This is a focused engineering proof to answer:
+
+Can Base smart wallet / session primitives enforce the Hashapp spend-permission model cleanly enough for the hackathon?
+
+Success criteria
+Show this flow:
+
+Human sets policy params
+Human issues scoped authority to Scout
+Scout performs one in-bounds action successfully
+Scout attempts one out-of-bounds action
+The out-of-bounds action is rejected automatically by the permission boundary
+Keep scope minimal
+Do not build:
+full app UI
+full backend
+production architecture
+multi-agent support
+
+This is an engineering proof, not a demo product.
+
+Required policy params
+At minimum:
+spend cap
+expiry window
+allowed payee or call target
+executor identity (Scout)
+
+Suggested example
+#### In-bounds
+Scout can spend up to $50 USDC
+only to an approved research vendor / target
+within an active expiry window
+
+#### Out-of-bounds
+Scout tries $89 USDC
+or a different vendor / target
+or after expiry
+
+Expected:
+in-bounds passes
+out-of-bounds rejects cleanly
+
+What we need back
+Please return:
+Recommendation — is the Base-native path viable?
+What worked
+What failed / was awkward
+What remains offchain-only
+Go / no-go on staying fully Base-native for the hackathon
+
+Important
+We are not optimizing for architecture purity.
+We care about:
+strongest real demo
+least wasted plumbing work
+clearest Track 1 story
+highest confidence path judges will believe
+
+Use the wallet/standards/base references above first so the result is anchored in actual Base + Ethereum capabilities, not generic EVM guesswork.
