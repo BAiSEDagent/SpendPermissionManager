@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "hello": "tsx ./src/hello.ts",
+    "preflight-check": "tsx ./src/preflight-check.ts",
     "spend-permission-proof": "tsx ./src/spend-permission-proof.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

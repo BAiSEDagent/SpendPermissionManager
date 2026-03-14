@@ -94,3 +94,26 @@ Generated React Query hooks and fetch client from the OpenAPI spec (e.g. `useHea
 ### `scripts` (`@workspace/scripts`)
 
 Utility scripts package. Each script is a `.ts` file in `src/` with a corresponding npm script in `package.json`. Run scripts via `pnpm --filter @workspace/scripts run <script>`. Scripts can import any workspace package (e.g., `@workspace/db`) by adding it as a dependency in `scripts/package.json`.
+
+#### Hashapp Spend Permission Proof
+
+Two scripts prove the Base-native spend-permission model for Hashapp on Base Sepolia. Uses the audited `SpendPermissionManager` contract (`0xf85210B21cC50302F477BA56686d2019dC9b67Ad`) — no custom Solidity.
+
+- `pnpm --filter @workspace/scripts run preflight-check` — Checks env vars, derives wallet addresses, reports ETH/USDC balances, and says whether the environment is ready or what still needs funding.
+- `pnpm --filter @workspace/scripts run spend-permission-proof` — Runs the full proof: deploys smart wallet if needed, signs a spend permission, executes an in-bounds spend, and verifies that over-limit / expired / wrong-spender attempts are rejected onchain. Writes `scripts/proof-output.json`.
+
+**Dependencies:** `viem` (Ethereum client library)
+
+**Required env vars (development):**
+- `HUMAN_PRIVATE_KEY` — 0x-prefixed hex private key for the Human EOA (smart wallet owner)
+- `SCOUT_PRIVATE_KEY` — 0x-prefixed hex private key for the Scout EOA (authorized spender)
+
+**Testnet funding required before running:**
+1. Human EOA: ≥0.001 Base Sepolia ETH (gas for wallet deployment + owner setup)
+2. Scout EOA: ≥0.001 Base Sepolia ETH (gas for approve + spend calls)
+3. Human Smart Wallet (counterfactual address shown by preflight-check): ≥50 Base Sepolia USDC
+
+**Contract addresses (same on Base Sepolia and mainnet):**
+- SpendPermissionManager: `0xf85210B21cC50302F477BA56686d2019dC9b67Ad`
+- CoinbaseSmartWallet Factory: `0x0BA5ED0c6AA8c49038F819E587E2633c4A9F428a`
+- USDC (Base Sepolia): `0x036CbD53842c5426634e7929541eC2318f3dCF7e`
