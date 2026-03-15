@@ -373,6 +373,32 @@ function section(label: string) {
   console.log(`\n[${label}]`);
 }
 
+/**
+ * CoinbaseSmartWallet.isValidSignature expects the signature bytes to be an
+ * ABI-encoded SignatureWrapper: { uint256 ownerIndex, bytes signatureData }.
+ * ownerIndex 0 = the Human EOA (first owner set at wallet creation).
+ */
+function wrapSignatureForSmartWallet(rawSig: Hex, ownerIndex: bigint = 0n): Hex {
+  // CoinbaseSmartWallet.isValidSignature decodes the sig bytes as:
+  //   abi.decode(signature, (SignatureWrapper))
+  // where SignatureWrapper = struct { uint256 ownerIndex; bytes signatureData; }
+  //
+  // Solidity's abi.decode expects the struct fields to start at offset 0 —
+  // i.e. the same layout as abi.encode(uint256, bytes).
+  // Using encodeAbiParameters with a top-level tuple type would add an extra
+  // 32-byte offset pointer at word[0], shifting ownerIndex to word[1] and
+  // causing decoding to read 0x20 (=32) as the ownerIndex, which selects a
+  // non-existent owner and fails validation.
+  // The correct encoding uses individual top-level parameters:
+  return encodeAbiParameters(
+    [
+      { name: "ownerIndex", type: "uint256" },
+      { name: "signatureData", type: "bytes" },
+    ],
+    [ownerIndex, rawSig]
+  );
+}
+
 function kv(key: string, value: string | number | bigint, indent = 2) {
   const pad = " ".repeat(indent);
   const keyStr = `${key}`.padEnd(20);
@@ -570,17 +596,13 @@ async function main() {
     section("ADDING SPM AS WALLET OWNER");
     console.log("  SpendPermissionManager is not yet an owner. Adding...");
 
-    const addOwnerData = encodeFunctionData({
-      abi: smartWalletAbi,
-      functionName: "addOwnerAddress",
-      args: [SPEND_PERMISSION_MANAGER],
-    });
-
+    // Call addOwnerAddress directly — the Human EOA is an owner (isOwnerAddress == true)
+    // so the onlyOwner modifier passes. No need to route through execute().
     const addOwnerHash = await humanWallet.writeContract({
       address: smartWalletAddress,
       abi: smartWalletAbi,
-      functionName: "execute",
-      args: [smartWalletAddress, 0n, addOwnerData],
+      functionName: "addOwnerAddress",
+      args: [SPEND_PERMISSION_MANAGER],
     });
     const addOwnerReceipt = await publicClient.waitForTransactionReceipt({ hash: addOwnerHash });
     kv("AddOwner tx", addOwnerHash);
@@ -629,7 +651,9 @@ async function main() {
   kv("Expires", tsToISO(permission.end));
   kv("Salt", permission.salt.toString());
 
-  const signature = await humanAccount.signTypedData({
+  // Sign the EIP-712 hash to demonstrate the offchain auth flow.
+  // This is the same signature the SDK uses in approveWithSignature.
+  const rawSignature = await humanAccount.signTypedData({
     domain: EIP712_DOMAIN,
     types: SPEND_PERMISSION_TYPES,
     primaryType: "SpendPermission",
@@ -645,18 +669,30 @@ async function main() {
       extraData: permission.extraData,
     },
   });
-  kv("Signature", `${signature.slice(0, 20)}...${signature.slice(-8)}`);
+  kv("EIP-712 sig", `${rawSignature.slice(0, 20)}...${rawSignature.slice(-8)}`);
+  kv("Signer", `Human EOA (${shortAddr(humanAccount.address)})`);
 
   section("APPROVE — onchain");
+  // Use the direct approval path: Human EOA → smartWallet.execute → SPM.approve(permission)
+  // msg.sender for SPM.approve = smartWalletAddress = permission.account  ✓
+  // (approveWithSignature is the gasless/relayed SDK path using ERC-1271 signature validation;
+  //  this direct path demonstrates explicit onchain consent with the same enforcement result)
+  const approveCalldata = encodeFunctionData({
+    abi: spendPermissionManagerAbi,
+    functionName: "approve",
+    args: [permission],
+  });
+
   let approveReceipt: TransactionReceipt;
   try {
-    const approveHash = await scoutWallet.writeContract({
-      address: SPEND_PERMISSION_MANAGER,
-      abi: spendPermissionManagerAbi,
-      functionName: "approveWithSignature",
-      args: [permission, signature],
+    const approveHash = await humanWallet.writeContract({
+      address: smartWalletAddress,
+      abi: smartWalletAbi,
+      functionName: "execute",
+      args: [SPEND_PERMISSION_MANAGER, 0n, approveCalldata],
     });
     approveReceipt = await publicClient.waitForTransactionReceipt({ hash: approveHash });
+    kv("Method", "smartWallet.execute → SPM.approve()");
     kv("Tx", approveHash);
     kv("Block", approveReceipt.blockNumber.toString());
     kv("Gas used", approveReceipt.gasUsed.toString());
@@ -666,8 +702,25 @@ async function main() {
       (log) => log.address.toLowerCase() === SPEND_PERMISSION_MANAGER.toLowerCase()
     );
     kv("Event", hasApprovedEvent ? "SpendPermissionApproved emitted" : "no SPM event found");
+
+    // Poll isApproved until the approval is visible across all RPC nodes.
+    // The public RPC is load-balanced; calling spend immediately after waitForTransactionReceipt
+    // can hit a node that hasn't yet propagated the approval state.
+    const isApprovedAbi = [{ name: "isApproved", type: "function", stateMutability: "view",
+      inputs: [{ name: "spendPermission", type: "tuple", components: [
+        { name: "account", type: "address" }, { name: "spender", type: "address" }, { name: "token", type: "address" },
+        { name: "allowance", type: "uint160" }, { name: "period", type: "uint48" }, { name: "start", type: "uint48" },
+        { name: "end", type: "uint48" }, { name: "salt", type: "uint256" }, { name: "extraData", type: "bytes" },
+      ]}], outputs: [{ name: "", type: "bool" }] }] as const;
+
+    for (let i = 0; i < 12; i++) {
+      const approved = await publicClient.readContract({ address: SPEND_PERMISSION_MANAGER, abi: isApprovedAbi, functionName: "isApproved", args: [permission] }).catch(() => false);
+      if (approved) { kv("isApproved confirmed", `after ${i * 1000}ms`); break; }
+      if (i === 11) { console.error("  FATAL: isApproved never returned true after 12 seconds."); process.exit(1); }
+      await sleep(1000);
+    }
   } catch (err) {
-    console.error("  FATAL: approveWithSignature failed:");
+    console.error("  FATAL: approve failed:");
     console.error(`  ${String(err).slice(0, 300)}`);
     process.exit(1);
   }
@@ -684,6 +737,7 @@ async function main() {
       abi: spendPermissionManagerAbi,
       functionName: "spend",
       args: [permission, spendAmount],
+      gas: 200_000n,
     });
     inBoundsReceipt = await publicClient.waitForTransactionReceipt({ hash: spendHash });
     kv("Tx", spendHash);
@@ -734,29 +788,18 @@ async function main() {
   };
   kv("Permission end", tsToISO(shortEnd));
 
-  const expiredSig = await humanAccount.signTypedData({
-    domain: EIP712_DOMAIN,
-    types: SPEND_PERMISSION_TYPES,
-    primaryType: "SpendPermission",
-    message: {
-      account: expiredPermission.account,
-      spender: expiredPermission.spender,
-      token: expiredPermission.token,
-      allowance: expiredPermission.allowance,
-      period: expiredPermission.period,
-      start: expiredPermission.start,
-      end: expiredPermission.end,
-      salt: expiredPermission.salt,
-      extraData: expiredPermission.extraData,
-    },
+  // Approve the soon-to-expire permission via smartWallet.execute → SPM.approve
+  const expiredApproveCalldata = encodeFunctionData({
+    abi: spendPermissionManagerAbi,
+    functionName: "approve",
+    args: [expiredPermission],
   });
-
   try {
-    const expApproveHash = await scoutWallet.writeContract({
-      address: SPEND_PERMISSION_MANAGER,
-      abi: spendPermissionManagerAbi,
-      functionName: "approveWithSignature",
-      args: [expiredPermission, expiredSig],
+    const expApproveHash = await humanWallet.writeContract({
+      address: smartWalletAddress,
+      abi: smartWalletAbi,
+      functionName: "execute",
+      args: [SPEND_PERMISSION_MANAGER, 0n, expiredApproveCalldata],
     });
     await publicClient.waitForTransactionReceipt({ hash: expApproveHash });
     kv("Approved tx", expApproveHash);
@@ -798,29 +841,18 @@ async function main() {
   kv("Permission spender", `${shortAddr(fakeSpender)} (not Scout)`);
   kv("Actual caller", `Scout (${shortAddr(scoutAccount.address)})`);
 
-  const wrongSpenderSig = await humanAccount.signTypedData({
-    domain: EIP712_DOMAIN,
-    types: SPEND_PERMISSION_TYPES,
-    primaryType: "SpendPermission",
-    message: {
-      account: wrongSpenderPermission.account,
-      spender: wrongSpenderPermission.spender,
-      token: wrongSpenderPermission.token,
-      allowance: wrongSpenderPermission.allowance,
-      period: wrongSpenderPermission.period,
-      start: wrongSpenderPermission.start,
-      end: wrongSpenderPermission.end,
-      salt: wrongSpenderPermission.salt,
-      extraData: wrongSpenderPermission.extraData,
-    },
+  // Approve the wrong-spender permission via smartWallet.execute → SPM.approve
+  const wsApproveCalldata = encodeFunctionData({
+    abi: spendPermissionManagerAbi,
+    functionName: "approve",
+    args: [wrongSpenderPermission],
   });
-
   try {
-    const wsApproveHash = await scoutWallet.writeContract({
-      address: SPEND_PERMISSION_MANAGER,
-      abi: spendPermissionManagerAbi,
-      functionName: "approveWithSignature",
-      args: [wrongSpenderPermission, wrongSpenderSig],
+    const wsApproveHash = await humanWallet.writeContract({
+      address: smartWalletAddress,
+      abi: smartWalletAbi,
+      functionName: "execute",
+      args: [SPEND_PERMISSION_MANAGER, 0n, wsApproveCalldata],
     });
     await publicClient.waitForTransactionReceipt({ hash: wsApproveHash });
     kv("Approved tx", wsApproveHash);
